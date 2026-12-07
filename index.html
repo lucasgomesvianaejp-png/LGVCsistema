@@ -2595,6 +2595,13 @@ function hydrateGoalControls(data) {
  const model = normalizeIncomeModel(goal.incomeModel || goal.retirementIncomeModel || goal.withdrawalModel || 'preservation');
  document.getElementById('goalObjective').value = objective;
  document.getElementById('incomeModel').value = model;
+
+ const assumptionsLocked = goal?.initialSimulation?.planningAssumptionsLocked === true
+   || goal?.projectionPolicy?.planningAssumptionsLocked === true;
+ if (assumptionsLocked) {
+   document.getElementById('goalMode').value = 'planning';
+   document.getElementById('retirementRateMode').value = 'planning';
+ }
 }
 
 function getConsultantCommentText(data, period) {
@@ -4429,9 +4436,16 @@ function finiteNumber(...values) {
  return null;
 }
 
+function usesLgvAuditedContinuity(data, report) {
+ const method = String(data?.performancePolicy?.method || '').toLowerCase();
+ return report?.summary?.returnDisplayPolicy === 'lgv_audited_continuity'
+   || method === 'lgv_modified_dietz_continuity'
+   || method === 'lgv_modified_dietz';
+}
+
 function getOfficialMonthlyReturn(data, report) {
  const row = getOfficialMonthlyRow(data, report);
- const audited = report?.summary?.returnDisplayPolicy === 'lgv_audited_continuity';
+ const audited = usesLgvAuditedContinuity(data, report);
  if (audited) {
  return finiteNumber(
  report?.summary?.periodReturnAdjusted,
@@ -4449,7 +4463,7 @@ function getOfficialMonthlyReturn(data, report) {
 }
 
 function getOfficialAccumulatedReturn(data, report) {
- if (report?.summary?.returnDisplayPolicy === 'lgv_audited_continuity') {
+ if (usesLgvAuditedContinuity(data, report)) {
  // Série auditada LGV: o acumulado salvo é autoridade.
  // Nunca recompor a partir de retornos de mês-calendário, pois o primeiro
  // período da consultoria pode começar no meio do mês (Marcus: 09/09/2025).
@@ -4871,7 +4885,7 @@ function buildBenchmarkComparison(data, report) {
  let portfolioPts = [];
  if (useMonthly) {
  let factor = 1;
- const auditedPolicy = report?.summary?.returnDisplayPolicy === 'lgv_audited_continuity';
+ const auditedPolicy = usesLgvAuditedContinuity(data, report);
  const monthlyPts = sourceRows.map(row => {
  const monthlyReturn = finiteNumber(row.monthlyReturn, row.return, 0) || 0;
  factor *= (1 + monthlyReturn);
@@ -5006,10 +5020,10 @@ function renderPage1(data, report, goal) {
  <div class="metric-card"><div class="metric-label">Resgates no mês</div><div class="metric-value">${moneyOrUnavailable(s.withdrawals, s.withdrawalsStatus)}</div><div class="metric-hint">${resultUnavailable(s.withdrawals, s.withdrawalsStatus) ? 'Não informado pela fonte' : 'Saídas externas'}</div></div>
  <div class="metric-card"><div class="metric-label">Ganho do mês (R$)</div><div class="metric-value ${resultClass}">${positionResult === null ? '<span class="muted">Não disponível na fonte</span>' : fmt.brl(positionResult)}</div><div class="metric-hint">${positionResult === null ? 'A rentabilidade percentual mensal permanece disponível' : 'Posição detalhada'}</div></div>
  <div class="metric-card"><div class="metric-label">Ganho acumulado da posição</div><div class="metric-value ${accumulatedResultClass}">${accumulatedResult === null ? '<span class="muted">Não disponível na fonte</span>' : fmt.brl(accumulatedResult)}</div><div class="metric-hint">${accumulatedResult === null ? 'Custo/ganho individual incompleto na fonte' : 'Resultado atual dos ativos'}</div></div>
- <div class="metric-card"><div class="metric-label">Rentabilidade no mês</div><div class="metric-value ${returnClass}">${shareMonthly === null ? '—' : fmt.pct(shareMonthly)}</div><div class="metric-hint">${s.returnDisplayPolicy === 'lgv_audited_continuity' ? 'LGV · Modified Dietz auditado' : (benchmark.source === 'monthly' ? 'Consolidação mensal' : 'Metodologia de cotas')}</div></div>
+ <div class="metric-card"><div class="metric-label">Rentabilidade no mês</div><div class="metric-value ${returnClass}">${shareMonthly === null ? '—' : fmt.pct(shareMonthly)}</div><div class="metric-hint">${usesLgvAuditedContinuity(data, report) ? 'LGV · Modified Dietz auditado' : (benchmark.source === 'monthly' ? 'Consolidação mensal' : 'Metodologia de cotas')}</div></div>
  <div class="metric-card"><div class="metric-label">Rentabilidade acumulada</div><div class="metric-value ${accumulatedReturnClass}">${shareAccumulated === null ? '—' : fmt.pct(shareAccumulated)}</div><div class="metric-hint">Desde o início da consultoria</div></div>
  </div>
- ${s.returnDisplayPolicy === 'lgv_audited_continuity' ? `
+ ${usesLgvAuditedContinuity(data, report) ? `
  <div class="calculation-note">
  <strong>Nota de metodologia.</strong> ${escapeHtml(getClientMethodologyNote(data, report))}
  </div>` : ''}` : ''}
@@ -5657,7 +5671,9 @@ function renderIncomeSummaryCards(income) {
 
 function renderIncomeTypeCards(rows) {
  if (!rows || !rows.length) return '';
- return `<div class="income-type-grid">${rows.slice(0,4).map(row => {
+ const domesticRows = rows.filter(row => !/internacion|foreign/i.test(String(row?.type || '')));
+ const displayRows = domesticRows.length ? domesticRows : rows;
+ return `<div class="income-type-grid">${displayRows.slice(0,4).map(row => {
  const currency = String(row.currency || 'BRL').toUpperCase();
  const value = currency === 'USD' ? fmt.usd(row.amount) : fmt.brl(row.amount);
  return `
@@ -5756,6 +5772,7 @@ function renderIncomeSection(income, showSectionTitle = true) {
  </div>
  </div>
  ${renderIncomeTypeCards(income.byType)}
+ ${income.historyScopeNote ? `<div class="meta" style="margin-top:8px;">${escapeHtml(income.historyScopeNote)}</div>` : ''}
  ${renderReinvestmentAvailability(income)}
  </div>`;
 }
@@ -6018,7 +6035,7 @@ function renderPage4(data, report, goal) {
  <h3>Fontes principais</h3>
  <div class="assumption-list">
  ${renderAssumptionItem('Patrimônio, alocação e ganhos', 'Posição detalhada')}
- ${renderAssumptionItem('Rentabilidade da carteira', s.returnDisplayPolicy === 'lgv_audited_continuity' ? 'LGV · Modified Dietz auditado' : (benchmark.source === 'monthly' ? `Consolidação mensal · ${escapeHtml(report.source?.provider || data.source?.provider || data.dataSources?.consolidator || 'fonte consolidada')}` : 'Cota diária'))}
+ ${renderAssumptionItem('Rentabilidade da carteira', usesLgvAuditedContinuity(data, report) ? 'LGV · Modified Dietz auditado' : (benchmark.source === 'monthly' ? `Consolidação mensal · ${escapeHtml(report.source?.provider || data.source?.provider || data.dataSources?.consolidator || 'fonte consolidada')}` : 'Cota diária'))}
  ${renderAssumptionItem('CDI', 'BCB · SGS 12')}
  ${renderAssumptionItem('IPCA', `BCB · SGS 433${ipcaSuffix}`)}
  ${normalizeIncomeData(data, report) ? renderAssumptionItem('Proventos recebidos', 'Relatório de proventos') : ''}
@@ -6065,7 +6082,7 @@ function renderPage4(data, report, goal) {
  ${s.internalResourcesIncorporatedIntoPositionsBRL != null ? renderAssumptionItem('Recursos internos incorporados às posições', fmt.brl(s.internalResourcesIncorporatedIntoPositionsBRL)) : ''}
  ${renderAssumptionItem('Resgates no mês', resultUnavailable(s.withdrawals, s.withdrawalsStatus) ? 'Não disponível na fonte' : fmt.brl(s.withdrawals))}
  ${renderAssumptionItem('Ganho do mês', positionResult === null ? 'Não disponível na fonte' : fmt.brl(positionResult))}
- ${renderAssumptionItem(s.returnDisplayPolicy === 'lgv_audited_continuity' ? 'Rentabilidade auditada do mês' : 'Rentabilidade oficial do mês', getOfficialMonthlyReturn(data, report) === null ? '—' : fmt.pct(getOfficialMonthlyReturn(data, report)))}
+ ${renderAssumptionItem(usesLgvAuditedContinuity(data, report) ? 'Rentabilidade auditada do mês' : 'Rentabilidade oficial do mês', getOfficialMonthlyReturn(data, report) === null ? '—' : fmt.pct(getOfficialMonthlyReturn(data, report)))}
  ${renderAssumptionItem('Ganho acumulado da posição', accumulatedGain === null ? 'Não disponível na fonte' : fmt.brl(accumulatedGain))}
  ${renderAssumptionItem('Ganho sobre capital investido', accumulatedGainPct === null ? 'Não disponível na fonte' : fmt.pct(accumulatedGainPct))}
  </div>
@@ -6087,7 +6104,7 @@ function renderPage4(data, report, goal) {
  <div class="assumption-list">
  ${renderAssumptionItem('Status', friendlyReconciliationStatus(reconcile.status))}
  ${reconcile.sourceRawPositionWealth != null ? renderAssumptionItem('Patrimônio bruto da fonte', fmt.brl(reconcile.sourceRawPositionWealth)) : ''}
- ${reconcile.duplicateCryptoAdjustment != null ? renderAssumptionItem('Ajustes documentados', fmt.brl(reconcile.duplicateCryptoAdjustment)) : ''}
+ ${(reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment) != null ? renderAssumptionItem('Ajustes documentados', fmt.brl(reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment)) : ''}
  ${renderAssumptionItem('Patrimônio consolidado ajustado', fmt.brl(reconcile.positionDetailWealth ?? s.currentWealthPositionDetail))}
  ${renderAssumptionItem('Patrimônio mensal ajustado', fmt.brl(reconcile.monthlyPerformanceWealth ?? s.currentWealthMonthlyPerformance ?? s.currentWealthPositionDetail))}
  ${renderAssumptionItem('Diferença final', fmt.brl(reconcileDifference))}
@@ -6103,7 +6120,7 @@ function renderPage4(data, report, goal) {
  </div>
 
  <div class="calculation-note">
- ${s.returnDisplayPolicy === 'lgv_audited_continuity'
+ ${usesLgvAuditedContinuity(data, report)
  ? `A rentabilidade da carteira segue a metodologia LGV (Dietz modificado), composta desde ${fmt.date(getConsultingStartDate(data, report))}.`
  : (benchmark.source === 'monthly' ? `A rentabilidade da carteira foi obtida da consolidação mensal de ${escapeHtml(report.source?.provider || data.source?.provider || data.dataSources?.consolidator || 'origem')}.` : 'A rentabilidade da carteira é calculada por cotas e considera o tempo de exposição de cada aporte.')}
  ${positionResult === null ? 'A fonte não disponibiliza dados suficientes para calcular com segurança o ganho financeiro do mês; por isso esse campo é apresentado como indisponível, sem conversão para zero.' : 'O ganho do mês mostra o resultado patrimonial, mantendo aportes externos e proventos separados. Reinvestimentos financiados por proventos são tratados como movimentações internas, e não como dinheiro novo.'}
