@@ -3359,7 +3359,9 @@ function calcGoal(report) {
  nominalAnnualized = annualizeAccumulatedRate(portfolioAccum, consultingStart, periodEnd);
  }
 
- const mode = document.getElementById('goalMode').value;
+ const assumptionsLocked = goal?.initialSimulation?.planningAssumptionsLocked === true
+   || goal?.projectionPolicy?.planningAssumptionsLocked === true;
+ const mode = assumptionsLocked ? 'planning' : document.getElementById('goalMode').value;
  let modeUsed = 'planejamento';
  let accumulationRealMonthly = planningAccumRealMonthly;
  if (mode === 'actual' && actualRealMonthly !== null) {
@@ -3378,7 +3380,9 @@ function calcGoal(report) {
  }
  }
 
- const retirementRateMode = document.getElementById('retirementRateMode')?.value || 'planning';
+ const retirementRateMode = assumptionsLocked
+   ? 'planning'
+   : (document.getElementById('retirementRateMode')?.value || 'planning');
  const retirementRealMonthly = retirementRateMode === 'same_as_accumulation'
  ? accumulationRealMonthly
  : planningRetirementRealMonthly;
@@ -4366,7 +4370,12 @@ function getClientMethodologyNote(data, report) {
  const startLabel = startDate ? fmt.date(startDate) : 'o início da consultoria';
  const raw = String(report?.summary?.performanceMethodologyNote || '').trim();
  if (raw) {
-   return raw.replace(
+   const cleaned = raw
+     .split(/(?<=[.!?])\s+/)
+     .filter(sentence => !/MyProfit|client-facing|fonte bruta de conferência/i.test(sentence))
+     .join(' ')
+     .trim();
+   return cleaned.replace(
      /composta desde\s+\d{2}\/\d{2}\/\d{4}/i,
      `composta desde ${startLabel}`
    );
@@ -6104,7 +6113,7 @@ function renderPage4(data, report, goal) {
  <div class="assumption-list">
  ${renderAssumptionItem('Status', friendlyReconciliationStatus(reconcile.status))}
  ${reconcile.sourceRawPositionWealth != null ? renderAssumptionItem('Patrimônio bruto da fonte', fmt.brl(reconcile.sourceRawPositionWealth)) : ''}
- ${(reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment) != null ? renderAssumptionItem('Ajustes documentados', fmt.brl(reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment)) : ''}
+ ${!reconcile.clientFacingHideSourceCorrections && (reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment) != null ? renderAssumptionItem('Ajustes documentados', fmt.brl(reconcile.documentedAdjustmentsTotalBRL ?? reconcile.duplicateCryptoAdjustment)) : ''}
  ${renderAssumptionItem('Patrimônio consolidado ajustado', fmt.brl(reconcile.positionDetailWealth ?? s.currentWealthPositionDetail))}
  ${renderAssumptionItem('Patrimônio mensal ajustado', fmt.brl(reconcile.monthlyPerformanceWealth ?? s.currentWealthMonthlyPerformance ?? s.currentWealthPositionDetail))}
  ${renderAssumptionItem('Diferença final', fmt.brl(reconcileDifference))}
