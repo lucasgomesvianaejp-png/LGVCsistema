@@ -2485,7 +2485,26 @@ function getAvailablePeriods() {
  return [...new Set((periods || []).filter(Boolean))].sort((a,b) => b.localeCompare(a));
 }
 
+function stripEmbeddedConsultantComments(data) {
+ if (!data || typeof data !== 'object') return data;
+ // O comentário do consultor pertence ao artefato separado.
+ // Remove qualquer resíduo eventualmente presente em JSONs mensais antigos.
+ delete data.consultantComments;
+ delete data.consultantComment;
+ delete data.commentary;
+ delete data.manualComment;
+ const snapshots = data.reportSnapshots || {};
+ Object.values(snapshots).forEach(snap => {
+   if (!snap || typeof snap !== 'object') return;
+   delete snap.consultantComment;
+   delete snap.commentary;
+   delete snap.manualComment;
+ });
+ return data;
+}
+
 function loadData(data) {
+ data = stripEmbeddedConsultantComments(data);
  const validation = validateSchema(data);
  if (!validation.ok) {
  setStatus(validation.message, 'bad');
@@ -2605,22 +2624,15 @@ function hydrateGoalControls(data) {
 }
 
 function getConsultantCommentText(data, period) {
- const r = data?.reportSnapshots?.[period] || {};
- const periodComment = data?.consultantComments?.[period] || null;
- const sources = [
- periodComment,
- r.consultantComment,
- r.commentary,
- data?.consultantComment,
- data?.commentary
- ];
- for (const item of sources) {
- if (!item) continue;
+ // O comentário do consultor é um artefato separado do JSON mensal.
+ // Nunca usar fallback vindo de reportSnapshots/consultantComments do relatório.
+ const patches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
+ const item = patches?.[period] || patches?.['__default__'] || null;
+ if (!item) return '';
  if (typeof item === 'string') return item;
  if (typeof item.body === 'string') return item.body;
  if (typeof item.text === 'string') return item.text;
  if (typeof item.comment === 'string') return item.comment;
- }
  return '';
 }
 
@@ -2679,41 +2691,25 @@ function saveCommentPatches() {
 }
 
 function mergeConsultantComment(period, comment) {
- if (!state.data || !comment) return false;
- const currentReport = getReport();
+ if (!comment) return false;
+ const currentReport = state.data ? getReport() : null;
  const currentI10 = currentReport && isInvestidor10Report(state.data, currentReport);
  const currentAnalysisPeriod = currentI10 ? i10AnalysisContext(state.data, currentReport).analysisPeriod : null;
- let targetPeriod = period === '__default__' ? (currentAnalysisPeriod || state.selectedPeriod) : period;
- if (!targetPeriod) return false;
+ let targetPeriod = period === '__default__' ? (currentAnalysisPeriod || state.selectedPeriod || '__default__') : period;
+ if (!targetPeriod) targetPeriod = '__default__';
 
- if (currentI10 && targetPeriod === currentAnalysisPeriod) {
- state.data.consultantComments = state.data.consultantComments || {};
- state.data.consultantComments[targetPeriod] = comment;
- } else {
- if (!state.data.reportSnapshots) state.data.reportSnapshots = {};
- if (!state.data.reportSnapshots[targetPeriod]) state.data.reportSnapshots[targetPeriod] = {};
- state.data.reportSnapshots[targetPeriod].consultantComment = comment;
- }
- localStorage.setItem('lgv_reports_last_json', JSON.stringify(state.data));
- if (typeof window.lgvFirebaseScheduleSave === 'function') window.lgvFirebaseScheduleSave('comentário atualizado');
+ // Comentário permanece em armazenamento separado. Não altera state.data,
+ // não entra no JSON mensal e não contamina o snapshot do relatório.
+ state.commentPatches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
+ state.commentPatches[targetPeriod] = comment;
+ saveCommentPatches();
  return true;
 }
 
 function applyStoredCommentPatches() {
+ // Apenas recarrega os comentários separados do navegador.
+ // Não os injeta no JSON mensal.
  state.commentPatches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
- const patches = state.commentPatches || {};
- const available = getAvailablePeriods();
- const analysisPeriods = available.map(p => i10SelectorContext(p)?.ctx?.analysisPeriod).filter(Boolean);
- const acceptedPeriods = new Set([...available, ...analysisPeriods]);
- let changed = false;
- Object.keys(patches).forEach(period => {
- if (period !== '__default__' && acceptedPeriods.size && !acceptedPeriods.has(period)) return;
- if (mergeConsultantComment(period, patches[period])) {
- delete state.commentPatches[period];
- changed = true;
- }
- });
- if (changed) saveCommentPatches();
 }
 
 async function readCommentFile(file) {
@@ -2723,21 +2719,15 @@ async function readCommentFile(file) {
  if (!comment) throw new Error('Comentário não encontrado no JSON');
 
  const targetPeriod = period || state.selectedPeriod || '__default__';
- state.commentPatches[targetPeriod] = comment;
- saveCommentPatches();
+ mergeConsultantComment(targetPeriod, comment);
 
  if (state.data) {
- const applied = mergeConsultantComment(targetPeriod, comment);
- if (applied) {
- delete state.commentPatches[targetPeriod];
- saveCommentPatches();
  renderReport();
- setStatus('Comentário importado e aplicado ao relatório', 'ok');
+ setStatus('Comentário importado no bloco separado do relatório', 'ok');
  return;
  }
- }
 
- setStatus('Comentário importado. Carregue o relatório completo para aplicar.', 'warn');
+ setStatus('Comentário importado. Carregue o relatório completo para visualizar.', 'warn');
 }
 
 
@@ -6303,7 +6293,7 @@ function renderPage4(data, report, goal) {
  ${renderAssumptionItem('CDI', 'BCB · SGS 12')}
  ${renderAssumptionItem('IPCA', `BCB · SGS 433${ipcaSuffix}`)}
  ${normalizeIncomeData(data, report) ? renderAssumptionItem('Proventos recebidos', 'Relatório de proventos') : ''}
- ${renderAssumptionItem('Comentário do consultor', 'JSON')}
+ ${renderAssumptionItem('Comentário do consultor', 'Importação separada')}
  </div>
  </div>
 
@@ -7383,7 +7373,7 @@ async function openCleanA4PdfForPrint() {
  printWindow.document.open();
  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>LGV Capital — Relatório</title><style>body{font-family:Arial,sans-serif;margin:0;padding:32px;background:#f7f5ef;color:#222}div{max-width:620px;margin:10vh auto;background:white;border:1px solid #e8decc;border-radius:16px;padding:28px}strong{display:block;margin-bottom:8px}
 
- /* v31.13 — Derivação automática de totais + validação bloqueante antes do PDF */
+ /* v31.15 — Comentário somente por importação separada + sanitização de JSON */
  .action-plan-page .report-body { padding-top: 22px; }
  .plan-resource-hero {
  display:grid; grid-template-columns: 1.15fr .85fr; gap:12px; align-items:stretch;
