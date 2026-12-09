@@ -4414,6 +4414,7 @@ function lgvIntegrityValidation(data, report) {
  if (bridge && wealth !== null) {
    const bridgeClose =
      (finiteNumber(bridge.openingPositionBRL) || 0)
+     + (finiteNumber(bridge.sourceCorrectionsBRL) || 0)
      + (finiteNumber(bridge.externalContributionsBRL) || 0)
      - (finiteNumber(bridge.withdrawalsBRL) || 0)
      + (finiteNumber(bridge.internalResourcesBRL) || 0)
@@ -4428,7 +4429,7 @@ function lgvIntegrityValidation(data, report) {
  const explicitChartSeries = Array.isArray(data?.performanceChartSeries?.portfolio)
    ? data.performanceChartSeries.portfolio
    : [];
- if (['validated_anchor_forward_only','validated_history_with_review_gap'].includes(chartPolicy) && explicitChartSeries.length < 2) {
+ if (['validated_anchor_forward_only','validated_history_with_review_gap','validated_history_continuity'].includes(chartPolicy) && explicitChartSeries.length < 2) {
    errors.push('Política de gráfico por âncora validada exige ao menos dois pontos explícitos.');
  }
  const currentPeriod = String(report?.period || state.selectedPeriod || '');
@@ -5162,9 +5163,7 @@ function buildBenchmarkComparison(data, report) {
        connectorLabel: row?.connectorLabel || null
      }))
      .sort((a,b) => a.date.localeCompare(b.date));
-   portfolioSeriesSource = data?.performanceChartSeries?.policy === 'validated_history_with_review_gap'
-     ? 'validated_history_with_review_gap'
-     : 'validated_legacy_anchor';
+   portfolioSeriesSource = String(data?.performanceChartSeries?.policy || 'validated_legacy_anchor');
  } else if (useMonthly) {
  let factor = 1;
  const auditedPolicy = usesLgvAuditedContinuity(data, report);
@@ -5282,13 +5281,11 @@ function renderPage1(data, report, goal) {
  <div class="chart-card chart-wide">
  <div class="chart-title">Rentabilidade da carteira x CDI x IPCA</div>
  <div class="chart-subtitle">${
-   benchmark.source === 'validated_history_with_review_gap'
-     ? 'Carteira desde o início da consultoria. O trecho tracejado indica agosto/setembro em revisão metodológica; outubro preserva o acumulado validado de 8,01%.'
-     : (benchmark.source === 'validated_legacy_anchor'
-       ? 'Carteira: pontos acumulados validados de outubro e novembro. CDI e IPCA permanecem referenciados ao início da consultoria; o histórico anterior da carteira aguarda reconstrução.'
-       : (benchmark.source === 'monthly'
+   data?.performanceChartSeries?.note
+     ? escapeHtml(data.performanceChartSeries.note)
+     : (benchmark.source === 'monthly'
        ? 'Carteira, CDI e IPCA acumulados a partir da mesma data-base.'
-       : 'Performance por cotas, normalizada desde o início da consultoria.'))
+       : 'Performance acumulada conforme a série validada do cliente.')
  }</div>
  <svg class="svg-chart" id="cdiAccumChart"></svg>
  <table class="performance-table">
@@ -6374,6 +6371,9 @@ function renderPage4(data, report, goal) {
  <div class="assumption-card">
  <h3>Números de controle</h3>
  <div class="assumption-list">
+ ${s.openingReportedPriorBRL != null ? renderAssumptionItem('Patrimônio reportado no fechamento anterior', fmt.brl(s.openingReportedPriorBRL)) : ''}
+ ${s.sourceCorrectionOpeningBRL != null ? renderAssumptionItem('Correção de fonte na abertura', fmt.brl(s.sourceCorrectionOpeningBRL)) : ''}
+ ${s.correctedOpeningEconomicBRL != null ? renderAssumptionItem('Patrimônio econômico de abertura', fmt.brl(s.correctedOpeningEconomicBRL)) : ''}
  ${renderAssumptionItem('Patrimônio consolidado', fmt.brl(s.currentWealthPositionDetail))}
  ${renderAssumptionItem('Aporte externo no mês', resultUnavailable(s.contributions, s.contributionsStatus) ? 'Não disponível na fonte' : fmt.brl(s.contributions))}
  ${s.internalResourcesIncorporatedIntoPositionsBRL != null ? renderAssumptionItem('Recursos internos incorporados às posições', fmt.brl(s.internalResourcesIncorporatedIntoPositionsBRL)) : ''}
