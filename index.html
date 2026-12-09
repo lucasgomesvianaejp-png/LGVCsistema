@@ -4263,17 +4263,17 @@ function lgvTargetClassMap(data, report) {
  const map = new Map();
  const existing = Array.isArray(report?.allocationByClass) ? report.allocationByClass : [];
  existing.forEach(r => {
-   const key = moduleCanonicalClassKey(r?.classLGV);
+   const key = i10CanonicalClassKey(r?.classLGV);
    if (key && finiteNumber(r?.targetWeight) !== null) map.set(key, Number(r.targetWeight));
  });
  const policy = data?.allocationPolicy || {};
  (policy.targetClasses || []).forEach(r => {
-   const key = moduleCanonicalClassKey(r?.classLGV);
+   const key = i10CanonicalClassKey(r?.classLGV);
    if (key && finiteNumber(r?.targetWeight) !== null) map.set(key, Number(r.targetWeight));
  });
  if (policy.classes && typeof policy.classes === 'object') {
    Object.entries(policy.classes).forEach(([k,v]) => {
-     const key = moduleCanonicalClassKey(k);
+     const key = i10CanonicalClassKey(k);
      if (key && finiteNumber(v) !== null) map.set(key, Number(v));
    });
  }
@@ -4298,14 +4298,14 @@ function lgvRebuildDerivedAggregates(data, report) {
    ?? positions.reduce((s,p) => s + (finiteNumber(p?.marketValue) || 0), 0);
  const targets = lgvTargetClassMap(data, report);
  const classKeys = [];
- const addClass = key => { key = moduleCanonicalClassKey(key); if (key && !classKeys.includes(key)) classKeys.push(key); };
+ const addClass = key => { key = i10CanonicalClassKey(key); if (key && !classKeys.includes(key)) classKeys.push(key); };
  targets.forEach((_,k) => addClass(k));
  positions.forEach(p => addClass(p?.classLGV));
  assetResults.forEach(a => addClass(a?.classLGV));
 
  const allocation = classKeys.map(key => {
    const currentValue = positions
-     .filter(p => moduleCanonicalClassKey(p?.classLGV) === key)
+     .filter(p => i10CanonicalClassKey(p?.classLGV) === key)
      .reduce((s,p) => s + (finiteNumber(p?.marketValue) || 0), 0);
    const currentWeight = wealth ? currentValue / wealth : 0;
    const targetWeight = targets.has(key) ? targets.get(key) : 0;
@@ -4321,7 +4321,7 @@ function lgvRebuildDerivedAggregates(data, report) {
  report.allocationByClass = allocation;
 
  const classResults = classKeys.map(key => {
-   const rows = assetResults.filter(a => moduleCanonicalClassKey(a?.classLGV) === key);
+   const rows = assetResults.filter(a => i10CanonicalClassKey(a?.classLGV) === key);
    const initialValue = rows.reduce((s,a) => s + (finiteNumber(a?.initialValue) || 0), 0);
    const finalValue = allocation.find(a => a.classLGV === key)?.currentValue || 0;
    const periodResult = rows
@@ -8346,7 +8346,7 @@ window.lgvReportSetStatus = setStatus;
  return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
  }
 
- function moduleCanonicalClassKey(value) {
+ function i10CanonicalClassKey(value) {
  const raw = String(value || '').trim();
  const key = raw.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
  if (!key) return '';
@@ -8365,10 +8365,10 @@ window.lgvReportSetStatus = setStatus;
  const assetKeys = [item?.assetId, item?.ticker, item?.assetName, item?.name].map(moduleAssetKey).filter(Boolean);
  return keys.some(key => assetKeys.includes(key));
  });
- if (asset?.classLGV) return moduleCanonicalClassKey(asset.classLGV);
+ if (asset?.classLGV) return i10CanonicalClassKey(asset.classLGV);
  const source = String(position?.sourceCategory || position?.type || '').toLowerCase();
  if (source.includes('fii') || source.includes('imobili')) return 'imoveis';
- return moduleCanonicalClassKey(position?.classLGV || '');
+ return i10CanonicalClassKey(position?.classLGV || '');
  }
 
  function rebuildInvestidor10AllocationByClass(report = {}, positions = [], registry = []) {
@@ -8376,7 +8376,7 @@ window.lgvReportSetStatus = setStatus;
  const existing = Array.isArray(report?.allocationByClass) ? report.allocationByClass : [];
  const existingMap = new Map();
  existing.forEach(row => {
- const key = moduleCanonicalClassKey(row?.classLGV);
+ const key = i10CanonicalClassKey(row?.classLGV);
  if (!key) return;
  const prev = existingMap.get(key) || {};
  existingMap.set(key, {
