@@ -4398,7 +4398,12 @@ function lgvIntegrityValidation(data, report) {
    .filter(r => !r?.isResultAdjustment && !resultUnavailable(r?.periodResult, r?.periodResultStatus))
    .reduce((s,r) => s + (finiteNumber(r?.periodResult) || 0), 0);
  const classResultTotal = classBaseResult + adjustmentTotal;
- if (gain !== null && Math.abs(classResultTotal - gain) > tolerance) {
+ const isI10Audit = isInvestidor10Report(data, report);
+ const hasClassMonthlyResults = (report.classResults || [])
+   .some(r => !r?.isResultAdjustment && !resultUnavailable(r?.periodResult, r?.periodResultStatus));
+ // Investidor10: não bloquear a exportação quando a fonte não fornece
+ // decomposição mensal oficial por classe.
+ if (gain !== null && (!isI10Audit || hasClassMonthlyResults) && Math.abs(classResultTotal - gain) > tolerance) {
    errors.push(`Resultados por classe + ajustes (${fmt.brl(classResultTotal)}) não fecham com o ganho do mês (${fmt.brl(gain)}).`);
  }
 
@@ -4406,19 +4411,31 @@ function lgvIntegrityValidation(data, report) {
    .filter(r => !resultUnavailable(r?.periodResult, r?.periodResultStatus))
    .reduce((s,r) => s + (finiteNumber(r?.periodResult) || 0), 0);
  const motorResultTotal = motorBaseResult + adjustmentTotal;
- if (gain !== null && Math.abs(motorResultTotal - gain) > tolerance) {
+ const hasMotorMonthlyResults = motorRows.some(r => !resultUnavailable(r?.periodResult, r?.periodResultStatus));
+ // Investidor10: motores continuam validados pelo valor alocado/patrimônio,
+ // mas o resultado mensal não é obrigatório se a fonte não o disponibiliza.
+ if (gain !== null && (!isI10Audit || hasMotorMonthlyResults) && Math.abs(motorResultTotal - gain) > tolerance) {
    errors.push(`Resultados dos motores + ajustes (${fmt.brl(motorResultTotal)}) não fecham com o ganho do mês (${fmt.brl(gain)}).`);
  }
 
  const bridge = report.patrimonialBridge;
  if (bridge && wealth !== null) {
+   const i10IncomeOutside = isI10Audit
+     ? (finiteNumber(
+         bridge.incomeDistributedOutsidePositionBRL,
+         report?.analysis?.dividendsReceivedInPeriod,
+         report?.summary?.incomeReceivedInMonth
+       ) || 0)
+     : (finiteNumber(bridge.incomeDistributedOutsidePositionBRL) || 0);
+
    const bridgeClose =
      (finiteNumber(bridge.openingPositionBRL) || 0)
      + (finiteNumber(bridge.sourceCorrectionsBRL) || 0)
      + (finiteNumber(bridge.externalContributionsBRL) || 0)
      - (finiteNumber(bridge.withdrawalsBRL) || 0)
      + (finiteNumber(bridge.internalResourcesBRL) || 0)
-     + (finiteNumber(bridge.investmentResultBRL) || 0);
+     + (finiteNumber(bridge.investmentResultBRL) || 0)
+     - i10IncomeOutside;
    if (Math.abs(bridgeClose - wealth) > tolerance) {
      errors.push(`Ponte patrimonial não fecha: ${fmt.brl(bridgeClose)} versus ${fmt.brl(wealth)}.`);
    }
