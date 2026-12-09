@@ -4424,6 +4424,13 @@ function lgvIntegrityValidation(data, report) {
  }
 
  const rows = getMonthlySinceStart(data, report);
+ const chartPolicy = String(data?.performancePolicy?.chartPolicy || '');
+ const explicitChartSeries = Array.isArray(data?.performanceChartSeries?.portfolio)
+   ? data.performanceChartSeries.portfolio
+   : [];
+ if (chartPolicy === 'validated_anchor_forward_only' && explicitChartSeries.length < 2) {
+   errors.push('Política de gráfico por âncora validada exige ao menos dois pontos explícitos.');
+ }
  const currentPeriod = String(report?.period || state.selectedPeriod || '');
  const idx = rows.findIndex(r => String(r?.period || '') === currentPeriod);
  if (idx > 0) {
@@ -5136,8 +5143,24 @@ function buildBenchmarkComparison(data, report) {
  value: 0
  };
 
+ const explicitPortfolioSeries = Array.isArray(data?.performanceChartSeries?.portfolio)
+   ? data.performanceChartSeries.portfolio
+   : (Array.isArray(report?.performanceChartSeries?.portfolio) ? report.performanceChartSeries.portfolio : []);
+
  let portfolioPts = [];
- if (useMonthly) {
+ let portfolioSeriesSource = useMonthly ? 'monthly' : 'daily_shares';
+
+ if (explicitPortfolioSeries.length) {
+   portfolioPts = explicitPortfolioSeries
+     .filter(row => finiteNumber(row?.accumulatedReturn, row?.value) !== null && row?.date)
+     .map(row => ({
+       date: String(row.date).slice(0,10),
+       label: String(row.date).slice(5,7) + '/' + String(row.date).slice(2,4),
+       value: finiteNumber(row.accumulatedReturn, row.value)
+     }))
+     .sort((a,b) => a.date.localeCompare(b.date));
+   portfolioSeriesSource = 'validated_legacy_anchor';
+ } else if (useMonthly) {
  let factor = 1;
  const auditedPolicy = usesLgvAuditedContinuity(data, report);
  const monthlyPts = sourceRows.map(row => {
@@ -5194,7 +5217,7 @@ function buildBenchmarkComparison(data, report) {
  : { value: null, estimated: false };
 
  return {
- source: useMonthly ? 'monthly' : 'daily_shares',
+ source: portfolioSeriesSource,
  rows: portfolioPts,
  benchmarkStart,
  portfolioPts,
@@ -5246,7 +5269,13 @@ function renderPage1(data, report, goal) {
  if (isBlockEnabled('performanceChart')) chartCards.push(`
  <div class="chart-card chart-wide">
  <div class="chart-title">Rentabilidade da carteira x CDI x IPCA</div>
- <div class="chart-subtitle">${benchmark.source === 'monthly' ? 'Carteira, CDI e IPCA acumulados a partir da mesma data-base.' : 'Performance por cotas, normalizada desde o início da consultoria.'}</div>
+ <div class="chart-subtitle">${
+   benchmark.source === 'validated_legacy_anchor'
+     ? 'Carteira: pontos acumulados validados de outubro e novembro. CDI e IPCA permanecem referenciados ao início da consultoria; o histórico anterior da carteira aguarda reconstrução.'
+     : (benchmark.source === 'monthly'
+       ? 'Carteira, CDI e IPCA acumulados a partir da mesma data-base.'
+       : 'Performance por cotas, normalizada desde o início da consultoria.')
+ }</div>
  <svg class="svg-chart" id="cdiAccumChart"></svg>
  <table class="performance-table">
  <thead><tr><th>Indicador</th><th>Variação do mês</th><th>Acumulado</th></tr></thead>
