@@ -4249,6 +4249,249 @@ function renderInvestidor10Report(data, report) {
  renderActionPlanPreview();
 }
 
+
+function lgvFinalPositions(data, report) {
+ const date = String(report?.positionFinalDate || report?.periodEnd || '').slice(0,10);
+ const period = String(report?.period || state.selectedPeriod || '').slice(0,7);
+ const rows = Array.isArray(data?.positions) ? data.positions : [];
+ const exact = rows.filter(p => String(p?.date || p?.positionDate || '').slice(0,10) === date);
+ if (exact.length) return exact;
+ return rows.filter(p => String(p?.period || p?.month || '').slice(0,7) === period);
+}
+
+function lgvTargetClassMap(data, report) {
+ const map = new Map();
+ const existing = Array.isArray(report?.allocationByClass) ? report.allocationByClass : [];
+ existing.forEach(r => {
+   const key = moduleCanonicalClassKey(r?.classLGV);
+   if (key && finiteNumber(r?.targetWeight) !== null) map.set(key, Number(r.targetWeight));
+ });
+ const policy = data?.allocationPolicy || {};
+ (policy.targetClasses || []).forEach(r => {
+   const key = moduleCanonicalClassKey(r?.classLGV);
+   if (key && finiteNumber(r?.targetWeight) !== null) map.set(key, Number(r.targetWeight));
+ });
+ if (policy.classes && typeof policy.classes === 'object') {
+   Object.entries(policy.classes).forEach(([k,v]) => {
+     const key = moduleCanonicalClassKey(k);
+     if (key && finiteNumber(v) !== null) map.set(key, Number(v));
+   });
+ }
+ return map;
+}
+
+function lgvResultAdjustments(report) {
+ return (Array.isArray(report?.resultAdjustments) ? report.resultAdjustments : [])
+   .map(a => ({
+     ...a,
+     amountBRL: finiteNumber(a?.amountBRL, a?.periodResult, a?.periodResultAdjustmentBRL) || 0
+   }));
+}
+
+function lgvRebuildDerivedAggregates(data, report) {
+ if (!data || !report || isInvestidor10Report(data, report)) return report;
+ const positions = lgvFinalPositions(data, report);
+ const assetResults = Array.isArray(report.assetResults) ? report.assetResults : [];
+ if (!positions.length || !assetResults.length) return report;
+
+ const wealth = finiteNumber(report?.summary?.currentWealthPositionDetail)
+   ?? positions.reduce((s,p) => s + (finiteNumber(p?.marketValue) || 0), 0);
+ const targets = lgvTargetClassMap(data, report);
+ const classKeys = [];
+ const addClass = key => { key = moduleCanonicalClassKey(key); if (key && !classKeys.includes(key)) classKeys.push(key); };
+ targets.forEach((_,k) => addClass(k));
+ positions.forEach(p => addClass(p?.classLGV));
+ assetResults.forEach(a => addClass(a?.classLGV));
+
+ const allocation = classKeys.map(key => {
+   const currentValue = positions
+     .filter(p => moduleCanonicalClassKey(p?.classLGV) === key)
+     .reduce((s,p) => s + (finiteNumber(p?.marketValue) || 0), 0);
+   const currentWeight = wealth ? currentValue / wealth : 0;
+   const targetWeight = targets.has(key) ? targets.get(key) : 0;
+   return {
+     classLGV:key,
+     currentValue,
+     currentWeight,
+     targetWeight,
+     differenceWeight:currentWeight-targetWeight,
+     derivedAtRender:true
+   };
+ });
+ report.allocationByClass = allocation;
+
+ const classResults = classKeys.map(key => {
+   const rows = assetResults.filter(a => moduleCanonicalClassKey(a?.classLGV) === key);
+   const initialValue = rows.reduce((s,a) => s + (finiteNumber(a?.initialValue) || 0), 0);
+   const finalValue = allocation.find(a => a.classLGV === key)?.currentValue || 0;
+   const periodResult = rows
+     .filter(a => !resultUnavailable(a?.periodResult, a?.periodResultStatus))
+     .reduce((s,a) => s + (finiteNumber(a?.periodResult) || 0), 0);
+   const buys = rows.reduce((s,a) => s + (finiteNumber(a?.buys) || 0), 0);
+   const sells = rows.reduce((s,a) => s + (finiteNumber(a?.sells) || 0), 0);
+   const income = rows.reduce((s,a) => s + (finiteNumber(a?.income) || 0), 0);
+   return {
+     classLGV:key, initialValue, finalValue, currentValue:finalValue,
+     buys, sells, income, periodResult,
+     periodReturn:initialValue ? periodResult/initialValue : null,
+     periodResultStatus:'available', derivedAtRender:true
+   };
+ });
+ lgvResultAdjustments(report).forEach(adj => {
+   classResults.push({
+     classLGV:adj.id || 'ajuste_resultado',
+     classLabel:adj.label || 'Ajuste econômico',
+     initialValue:0, finalValue:0, currentValue:0, buys:0, sells:0, income:0,
+     periodResult:adj.amountBRL, periodReturn:null, periodResultStatus:'available',
+     isResultAdjustment:true, excludeFromAllocation:true,
+     explanation:adj.explanation || ''
+   });
+ });
+ report.classResults = classResults;
+
+ const motorMap = new Map();
+ const ensureMotor = key => {
+   const canonical = canonicalMotorKey(key || 'sem_funcao');
+   if (!motorMap.has(canonical)) motorMap.set(canonical, {
+     strategicFunction:canonical, initialValue:0, currentValue:0,
+     currentWeight:0, periodResult:0, periodReturn:null,
+     periodResultStatus:'available', derivedAtRender:true
+   });
+   return motorMap.get(canonical);
+ };
+ positions.forEach(p => {
+   const row = ensureMotor(p?.strategicFunction);
+   row.currentValue += finiteNumber(p?.marketValue) || 0;
+ });
+ assetResults.forEach(a => {
+   const row = ensureMotor(a?.strategicFunction);
+   row.initialValue += finiteNumber(a?.initialValue) || 0;
+   if (!resultUnavailable(a?.periodResult, a?.periodResultStatus)) {
+     row.periodResult += finiteNumber(a?.periodResult) || 0;
+   }
+ });
+ motorMap.forEach(row => {
+   row.currentWeight = wealth ? row.currentValue / wealth : 0;
+   row.periodReturn = row.initialValue ? row.periodResult / row.initialValue : null;
+ });
+ report.motors = [...motorMap.values()];
+ return report;
+}
+
+function lgvIntegrityValidation(data, report) {
+ const errors = [];
+ const warnings = [];
+ if (!data || !report) return { ok:false, errors:['Relatório ausente.'], warnings };
+
+ lgvRebuildDerivedAggregates(data, report);
+
+ const tolerance = 0.06;
+ const summary = report.summary || {};
+ const wealth = finiteNumber(summary.currentWealthPositionDetail);
+ const gain = finiteNumber(summary.financialResultPositionAdjusted);
+ const adjustments = lgvResultAdjustments(report);
+ const adjustmentTotal = adjustments.reduce((s,a) => s + a.amountBRL, 0);
+
+ const allocationSum = (report.allocationByClass || [])
+   .reduce((s,r) => s + (finiteNumber(r?.currentValue) || 0), 0);
+ if (wealth !== null && Math.abs(allocationSum - wealth) > tolerance) {
+   errors.push(`Alocação por classe (${fmt.brl(allocationSum)}) não fecha com o patrimônio (${fmt.brl(wealth)}).`);
+ }
+
+ const motorRows = getMotorRowsWithResults(data, report).filter(r => !r?.isResultAdjustment);
+ const motorValueSum = motorRows.reduce((s,r) => s + (finiteNumber(r?.currentValue) || 0), 0);
+ if (wealth !== null && Math.abs(motorValueSum - wealth) > tolerance) {
+   errors.push(`Alocação dos motores (${fmt.brl(motorValueSum)}) não fecha com o patrimônio (${fmt.brl(wealth)}).`);
+ }
+
+ const classBaseResult = (report.classResults || [])
+   .filter(r => !r?.isResultAdjustment && !resultUnavailable(r?.periodResult, r?.periodResultStatus))
+   .reduce((s,r) => s + (finiteNumber(r?.periodResult) || 0), 0);
+ const classResultTotal = classBaseResult + adjustmentTotal;
+ if (gain !== null && Math.abs(classResultTotal - gain) > tolerance) {
+   errors.push(`Resultados por classe + ajustes (${fmt.brl(classResultTotal)}) não fecham com o ganho do mês (${fmt.brl(gain)}).`);
+ }
+
+ const motorBaseResult = motorRows
+   .filter(r => !resultUnavailable(r?.periodResult, r?.periodResultStatus))
+   .reduce((s,r) => s + (finiteNumber(r?.periodResult) || 0), 0);
+ const motorResultTotal = motorBaseResult + adjustmentTotal;
+ if (gain !== null && Math.abs(motorResultTotal - gain) > tolerance) {
+   errors.push(`Resultados dos motores + ajustes (${fmt.brl(motorResultTotal)}) não fecham com o ganho do mês (${fmt.brl(gain)}).`);
+ }
+
+ const bridge = report.patrimonialBridge;
+ if (bridge && wealth !== null) {
+   const bridgeClose =
+     (finiteNumber(bridge.openingPositionBRL) || 0)
+     + (finiteNumber(bridge.externalContributionsBRL) || 0)
+     - (finiteNumber(bridge.withdrawalsBRL) || 0)
+     + (finiteNumber(bridge.internalResourcesBRL) || 0)
+     + (finiteNumber(bridge.investmentResultBRL) || 0);
+   if (Math.abs(bridgeClose - wealth) > tolerance) {
+     errors.push(`Ponte patrimonial não fecha: ${fmt.brl(bridgeClose)} versus ${fmt.brl(wealth)}.`);
+   }
+ }
+
+ const rows = getMonthlySinceStart(data, report);
+ const currentPeriod = String(report?.period || state.selectedPeriod || '');
+ const idx = rows.findIndex(r => String(r?.period || '') === currentPeriod);
+ if (idx > 0) {
+   const prevAcc = finiteNumber(rows[idx-1]?.accumulatedReturn);
+   const monthRet = finiteNumber(rows[idx]?.monthlyReturn);
+   const currAcc = finiteNumber(rows[idx]?.accumulatedReturn, summary.accumulatedReturnAdjusted);
+   if (prevAcc !== null && monthRet !== null && currAcc !== null) {
+     const expected = (1+prevAcc)*(1+monthRet)-1;
+     const hasRevisionNote = Boolean(summary?.accumulatedRevisionNote || data?.performancePolicy?.historicalRevisionNote);
+     if (Math.abs(expected-currAcc) > 0.0005 && !hasRevisionNote) {
+       errors.push(`Acumulado não encadeia com o mês anterior: esperado ${fmt.pct(expected)}, encontrado ${fmt.pct(currAcc)}.`);
+     }
+   }
+ }
+
+ if (finiteNumber(summary.cdiReturn) === null || finiteNumber(summary.cdiAccumulated) === null) {
+   errors.push('CDI não carregado para mês e acumulado.');
+ }
+ if (finiteNumber(summary.ipcaReturn) === null) {
+   errors.push('IPCA não carregado.');
+ } else if (/estim|pending/i.test(String(summary.ipcaStatus || ''))) {
+   warnings.push('IPCA está explicitamente marcado como estimativa/pendente.');
+ }
+
+ const registeredMethod = String(data?.client?.performanceMethodologyId || '');
+ const policyMethod = String(data?.performancePolicy?.methodologyId || data?.performancePolicy?.method || '');
+ if (registeredMethod && policyMethod && registeredMethod !== policyMethod) {
+   errors.push(`Metodologia do relatório (${policyMethod}) difere da cadastrada para o cliente (${registeredMethod}).`);
+ }
+
+ const consultingStart = String(data?.client?.consultingStartDate || '');
+ const policyStart = String(data?.performancePolicy?.consultingStartDate || '');
+ if (!consultingStart) errors.push('Data de início da consultoria ausente no cadastro do cliente.');
+ if (consultingStart && policyStart && consultingStart !== policyStart) {
+   errors.push('Data de início usada na metodologia difere do cadastro do cliente.');
+ }
+ if (!report?.positionFinalDate && !report?.periodEnd) errors.push('Data-base final do relatório ausente.');
+
+ return { ok:errors.length===0, errors, warnings, metrics:{
+   wealth, allocationSum, motorValueSum, gain, classResultTotal, motorResultTotal, adjustmentTotal
+ }};
+}
+
+function lgvRequireIntegrityForExport(data, report) {
+ const check = lgvIntegrityValidation(data, report);
+ if (!check.ok) {
+   const message = `PDF BLOQUEADO — ${check.errors.join(' | ')}`;
+   setStatus(message, 'bad');
+   console.error('LGV integrity validation failed', check);
+   return false;
+ }
+ if (check.warnings.length) {
+   console.warn('LGV integrity validation warnings', check.warnings);
+ }
+ return true;
+}
+
+
 function renderReport() {
  const root = document.getElementById('reportRoot');
  if (!state.data || !state.selectedPeriod) return;
@@ -4258,6 +4501,7 @@ function renderReport() {
  root.innerHTML = `<div class="empty-state"><h2>Relatório indisponível</h2><p>O JSON não contém snapshot para o período selecionado.</p></div>`;
  return;
  }
+ lgvRebuildDerivedAggregates(data, report);
  updateReportSourceTabs(data, report);
  if (isInvestidor10Report(data, report)) {
  renderInvestidor10Report(data, report);
@@ -4769,12 +5013,14 @@ function getMotorRowsWithResults(data, report) {
  return rows;
 }
 
-function renderMotorRows(rows) {
+function renderMotorRows(rows, adjustments = []) {
  const ordered = [...(rows || [])].sort((a,b) => motorOrderKey(a) - motorOrderKey(b));
  const max = Math.max(...ordered.map(r => r.currentWeight || 0), .01);
  const availableResults = ordered.filter(r => !resultUnavailable(r.periodResult, r.periodResultStatus));
- const totalResult = availableResults.reduce((sum, r) => sum + Number(r.periodResult), 0);
- return ordered.map(r => {
+ const adjRows = (adjustments || []).map(a => ({ ...a, periodResult: finiteNumber(a.amountBRL, a.periodResult) || 0 }));
+ const totalResult = availableResults.reduce((sum, r) => sum + Number(r.periodResult), 0)
+   + adjRows.reduce((sum, r) => sum + Number(r.periodResult || 0), 0);
+ const baseHtml = ordered.map(r => {
  const pct = r.currentWeight || 0;
  const width = Math.max(2, (pct / max) * 100);
  const unavailable = resultUnavailable(r.periodResult, r.periodResultStatus);
@@ -4787,11 +5033,20 @@ function renderMotorRows(rows) {
  <div class="motor-result primary"><span>Resultado no mês</span><strong class="${unavailable ? 'muted' : `value-${cls}`}">${unavailable ? unavailableLabel(r.periodResultDisplay) : fmt.brl(r.periodResult)}</strong></div>
  <div class="motor-result"><span>Rentabilidade aprox.</span><strong class="${unavailable ? 'muted' : `value-${cls}`}">${unavailable ? unavailableLabel(r.periodResultDisplay) : (r.periodReturn === null ? '—' : fmt.pct(r.periodReturn))}</strong></div>
  </div>`;
- }).join('') + `<div class="motor-total"><span>Resultado total dos motores</span><span class="${availableResults.length ? (totalResult >= 0 ? 'value-positive' : 'value-negative') : 'muted'}">${availableResults.length ? fmt.brl(totalResult) : 'Não disponível na fonte'}</span></div>`;
+ }).join('');
+ const adjustmentHtml = adjRows.map(a => {
+   const cls = Number(a.periodResult) >= 0 ? 'positive' : 'negative';
+   return `<div class="motor-row">
+     <div class="motor-top"><span>${escapeHtml(a.label || 'Ajuste econômico')}</span><span class="motor-pct">—</span></div>
+     <div class="row-sub">${escapeHtml(a.explanation || 'Ajuste econômico do período')}</div>
+     <div class="motor-result primary"><span>Resultado no mês</span><strong class="value-${cls}">${fmt.brl(a.periodResult)}</strong></div>
+   </div>`;
+ }).join('');
+ return baseHtml + adjustmentHtml + `<div class="motor-total"><span>Resultado total dos motores</span><span class="${(availableResults.length || adjRows.length) ? (totalResult >= 0 ? 'value-positive' : 'value-negative') : 'muted'}">${(availableResults.length || adjRows.length) ? fmt.brl(totalResult) : 'Não disponível na fonte'}</span></div>`;
 }
 
 function renderMotorDefinitions(rows) {
- const ordered = [...(rows || [])].sort((a,b) => motorOrderKey(a) - motorOrderKey(b));
+ const ordered = [...(rows || [])].filter(r => !r?.isResultAdjustment).sort((a,b) => motorOrderKey(a) - motorOrderKey(b));
  return ordered.map(r => {
  const available = r.accumulatedResultAvailable && finiteNumber(r.accumulatedResult) !== null;
  const accumulated = available ? Number(r.accumulatedResult) : null;
@@ -4848,8 +5103,8 @@ function renderResultRows(rows) {
  const unavailable = resultUnavailable(r.periodResult, r.periodResultStatus);
  const cls = unavailable ? '' : (Number(r.periodResult) >= 0 ? 'positive' : 'negative');
  return `<div class="result-row ${cls}">
- <div class="result-top"><span>${escapeHtml(CLASS_LABELS[r.classLGV] || r.classLGV)}</span><span class="${unavailable ? 'muted' : `value-${cls}`}">${unavailable ? unavailableLabel(r.periodResultDisplay) : fmt.brl(r.periodResult)}</span></div>
- <div class="row-sub">${unavailable ? 'A fonte não fornece resultado mensal desta classe.' : 'Resultado financeiro aproximado no período'}</div>
+ <div class="result-top"><span>${escapeHtml(r.classLabel || CLASS_LABELS[r.classLGV] || r.classLGV)}</span><span class="${unavailable ? 'muted' : `value-${cls}`}">${unavailable ? unavailableLabel(r.periodResultDisplay) : fmt.brl(r.periodResult)}</span></div>
+ <div class="row-sub">${unavailable ? 'A fonte não fornece resultado mensal desta classe.' : (r.isResultAdjustment ? escapeHtml(r.explanation || 'Ajuste econômico do período') : 'Resultado financeiro aproximado no período')}</div>
  </div>`;
  }).join('') + `<div class="result-total"><span>Resultado total por classe</span><span class="${availableRows.length ? (total >= 0 ? 'value-positive' : 'value-negative') : 'muted'}">${availableRows.length ? fmt.brl(total) : 'Não disponível na fonte'}</span></div>`;
 }
@@ -5056,7 +5311,7 @@ function renderPage1(data, report, goal) {
  ${isBlockEnabled('motors') ? `
  <div class="section-title">Motores da carteira</div>
  <div class="motor-layout">
- <div class="compact-list">${renderMotorRows(getMotorRowsWithResults(data, report))}</div>
+ <div class="compact-list">${renderMotorRows(getMotorRowsWithResults(data, report), lgvResultAdjustments(report))}</div>
  <div class="definition-list">${renderMotorDefinitions(getMotorRowsWithResults(data, report))}</div>
  </div>` : ''}
  </div>
@@ -7053,6 +7308,8 @@ async function downloadPdfReport() {
  setStatus('Não há prévia de relatório disponível para baixar.', 'bad');
  return;
  }
+ lgvRebuildDerivedAggregates(state.data, report);
+ if (!lgvRequireIntegrityForExport(state.data, report)) return;
 
  const previousStatus = document.getElementById('importStatus')?.innerHTML || '';
  const originalScrollX = window.scrollX;
@@ -7109,6 +7366,13 @@ async function openCleanA4PdfForPrint() {
  setStatus('Importe um relatório antes de imprimir.', 'bad');
  return;
  }
+ const validationReport = getReport();
+ if (!validationReport) {
+   setStatus('Não há prévia de relatório disponível para imprimir.', 'bad');
+   return;
+ }
+ lgvRebuildDerivedAggregates(state.data, validationReport);
+ if (!lgvRequireIntegrityForExport(state.data, validationReport)) return;
 
  const printWindow = window.open('', '_blank');
  if (!printWindow) {
@@ -7119,7 +7383,7 @@ async function openCleanA4PdfForPrint() {
  printWindow.document.open();
  printWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>LGV Capital — Relatório</title><style>body{font-family:Arial,sans-serif;margin:0;padding:32px;background:#f7f5ef;color:#222}div{max-width:620px;margin:10vh auto;background:white;border:1px solid #e8decc;border-radius:16px;padding:28px}strong{display:block;margin-bottom:8px}
 
- /* v31.12 — Plano de ação detalhado, com paginação automática e sem sobreposição */
+ /* v31.13 — Derivação automática de totais + validação bloqueante antes do PDF */
  .action-plan-page .report-body { padding-top: 22px; }
  .plan-resource-hero {
  display:grid; grid-template-columns: 1.15fr .85fr; gap:12px; align-items:stretch;
