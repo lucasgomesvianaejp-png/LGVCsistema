@@ -2623,11 +2623,24 @@ function hydrateGoalControls(data) {
  }
 }
 
+function consultantCommentClientKey(data = state.data) {
+ const raw = data?.clientId || data?.client?.id || data?.client?.name || data?.updateTarget?.clientName || '__SEM_CLIENTE__';
+ return String(raw)
+   .trim()
+   .toUpperCase()
+   .normalize('NFD')
+   .replace(/[\u0300-\u036f]/g, '')
+   .replace(/\s+/g, ' ');
+}
+
 function getConsultantCommentText(data, period) {
- // O comentário do consultor é um artefato separado do JSON mensal.
- // Nunca usar fallback vindo de reportSnapshots/consultantComments do relatório.
+ // v31.19: comentários são isolados por CLIENTE + COMPETÊNCIA.
+ // Comentários legados salvos apenas por mês são deliberadamente ignorados
+ // para impedir vazamento entre clientes (ex.: Valdimar -> Alice).
  const patches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
- const item = patches?.[period] || patches?.['__default__'] || null;
+ const clientKey = consultantCommentClientKey(data);
+ const scoped = patches?.__byClient?.[clientKey] || {};
+ const item = scoped?.[period] || scoped?.['__default__'] || null;
  if (!item) return '';
  if (typeof item === 'string') return item;
  if (typeof item.body === 'string') return item.body;
@@ -2698,10 +2711,16 @@ function mergeConsultantComment(period, comment) {
  let targetPeriod = period === '__default__' ? (currentAnalysisPeriod || state.selectedPeriod || '__default__') : period;
  if (!targetPeriod) targetPeriod = '__default__';
 
- // Comentário permanece em armazenamento separado. Não altera state.data,
- // não entra no JSON mensal e não contamina o snapshot do relatório.
- state.commentPatches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
- state.commentPatches[targetPeriod] = comment;
+ // v31.19: armazenar comentário por CLIENTE + COMPETÊNCIA.
+ // Nunca gravar novamente no mapa legado plano por mês.
+ const all = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
+ const clientKey = consultantCommentClientKey(state.data);
+ all.__byClient = all.__byClient && typeof all.__byClient === 'object' ? all.__byClient : {};
+ all.__byClient[clientKey] = all.__byClient[clientKey] && typeof all.__byClient[clientKey] === 'object'
+   ? { ...all.__byClient[clientKey] }
+   : {};
+ all.__byClient[clientKey][targetPeriod] = comment;
+ state.commentPatches = all;
  saveCommentPatches();
  return true;
 }
