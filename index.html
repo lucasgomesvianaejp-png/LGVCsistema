@@ -2726,9 +2726,22 @@ function mergeConsultantComment(period, comment) {
 }
 
 function applyStoredCommentPatches() {
- // Apenas recarrega os comentários separados do navegador.
- // Não os injeta no JSON mensal.
- state.commentPatches = { ...loadCommentPatches(), ...(state.commentPatches || {}) };
+ // v31.20: carregar somente armazenamento escopado por cliente.
+ // Chaves legadas planas por competência são ignoradas para eliminar
+ // definitivamente vazamento de comentário entre clientes.
+ const loaded = loadCommentPatches();
+ const scopedOnly = loaded?.__byClient && typeof loaded.__byClient === 'object'
+   ? { __byClient: loaded.__byClient }
+   : {};
+ const currentScoped = state.commentPatches?.__byClient && typeof state.commentPatches.__byClient === 'object'
+   ? { __byClient: state.commentPatches.__byClient }
+   : {};
+ state.commentPatches = {
+   __byClient: {
+     ...(scopedOnly.__byClient || {}),
+     ...(currentScoped.__byClient || {})
+   }
+ };
 }
 
 async function readCommentFile(file) {
@@ -3952,48 +3965,73 @@ function i10JoinPt(items) {
  return `${clean.slice(0,-1).join(', ')} e ${clean.at(-1)}`;
 }
 
-function i10AllocationNarrative(rows) {
+function i10AllocationNarrative(rows, report=null) {
  if (!Array.isArray(rows) || !rows.length) return '<p>A alocação por classe não está disponível.</p>';
+
+ // Se houver uma leitura aprovada no snapshot, ela tem prioridade.
+ if (report?.allocationReading) {
+   return `<p>${escapeHtml(report.allocationReading)}</p>`;
+ }
+
  const normalized = rows.map(r => ({
- ...r,
- current: Number(r.currentWeight) || 0,
- target: Number(r.targetWeight) || 0,
- diff: (Number(r.currentWeight) || 0) - (Number(r.targetWeight) || 0)
+   ...r,
+   current: Number(r.currentWeight) || 0,
+   target: Number(r.targetWeight) || 0,
+   diff: (Number(r.currentWeight) || 0) - (Number(r.targetWeight) || 0)
  }));
  const rf = normalized.find(r => r.classLGV === 'renda_fixa');
- const tolerance = 0.005; // 0,50 p.p.
- const overweight = normalized.filter(r => r.classLGV !== 'renda_fixa' && r.diff > tolerance).sort((a,b)=>b.diff-a.diff);
- const underweight = normalized.filter(r => r.diff < -tolerance).sort((a,b)=>a.diff-b.diff);
+ const absTolerance = 0.005; // 0,50 p.p.
+ const relativeFloor = 0.75; // abaixo de 75% da meta também é material
+
+ const materiallyUnder = r =>
+   r.target > 0 &&
+   (r.diff < -absTolerance || (r.current / r.target) < relativeFloor);
+
+ const materiallyOver = r =>
+   r.target > 0 &&
+   r.classLGV !== 'renda_fixa' &&
+   r.diff > absTolerance;
+
+ const overweight = normalized.filter(materiallyOver).sort((a,b)=>b.diff-a.diff);
+ const underweight = normalized.filter(materiallyUnder).sort((a,b)=>a.diff-b.diff);
+ const aligned = normalized.filter(r => r.classLGV !== 'renda_fixa' && !materiallyUnder(r) && !materiallyOver(r));
 
  let p1 = 'A carteira mantém uma estrutura equilibrada em relação à estratégia definida.';
  if (rf) {
- const rfDistance = Math.abs(rf.diff);
- p1 = `A carteira permanece majoritariamente alocada em <strong>Renda Fixa</strong>, com <strong>${fmt.pct(rf.current)}</strong> do patrimônio frente à meta de <strong>${fmt.pct(rf.target)}</strong>. `;
- p1 += rfDistance <= tolerance
- ? 'Essa parcela está praticamente alinhada ao planejamento e continua funcionando como a base de estabilidade da carteira.'
- : (rf.diff > 0
- ? 'A participação está um pouco acima do planejado, mas continua compatível com o papel de segurança da carteira.'
- : 'A participação está abaixo do planejado e pode ser recomposta gradualmente nos próximos aportes.');
+   const rfDistance = Math.abs(rf.diff);
+   p1 = `A carteira permanece majoritariamente alocada em <strong>Renda Fixa</strong>, com <strong>${fmt.pct(rf.current)}</strong> do patrimônio frente à meta de <strong>${fmt.pct(rf.target)}</strong>. `;
+   p1 += rfDistance <= absTolerance
+     ? 'Essa parcela está praticamente alinhada ao planejamento e continua funcionando como a base de estabilidade da carteira.'
+     : (rf.diff > 0
+       ? 'A participação está um pouco acima do planejado, mas continua compatível com o papel de segurança da carteira.'
+       : 'A participação está abaixo do planejado e pode ser recomposta gradualmente nos próximos aportes.');
  }
 
  const overText = i10JoinPt(overweight.map(r => `<strong>${escapeHtml(i10ClassLabel(r.classLGV))}</strong>`));
  const underText = i10JoinPt(underweight.map(r => `<strong>${escapeHtml(i10ClassLabel(r.classLGV))}</strong>`));
+
  let p2 = '';
  if (overText && underText) {
- p2 = `${overText} ${overweight.length === 1 ? 'está' : 'estão'} acima das respectivas metas, enquanto ${underText} ${underweight.length === 1 ? 'permanece' : 'permanecem'} abaixo do planejado. `;
+   p2 = `${overText} ${overweight.length === 1 ? 'está acima da meta' : 'estão acima das metas'}, enquanto ${underText} ${underweight.length === 1 ? 'está abaixo da meta' : 'estão abaixo das metas'}. `;
  } else if (underText) {
- p2 = `${underText} ${underweight.length === 1 ? 'permanece' : 'permanecem'} abaixo das respectivas metas. `;
+   p2 = `${underText} ${underweight.length === 1 ? 'está abaixo da meta' : 'estão abaixo das metas'}. `;
  } else if (overText) {
- p2 = `${overText} ${overweight.length === 1 ? 'está' : 'estão'} acima das respectivas metas. `;
+   p2 = `${overText} ${overweight.length === 1 ? 'está acima da meta' : 'estão acima das metas'}. `;
  } else {
- p2 = 'As demais classes também estão próximas dos percentuais planejados. ';
+   p2 = 'As demais classes estão praticamente alinhadas aos percentuais planejados. ';
  }
+
+ if (aligned.length && underweight.length) {
+   p2 += 'As demais classes estão praticamente alinhadas. ';
+ }
+
  if (underweight.length) {
- const priorities = i10JoinPt(underweight.slice(0,2).map(r => `<strong>${escapeHtml(i10ClassLabel(r.classLGV))}</strong>`));
- p2 += `Os próximos aportes podem priorizar ${priorities}, reduzindo os desvios gradualmente sem necessidade de grandes movimentações ou vendas.`;
+   const priorities = i10JoinPt(underweight.slice(0,2).map(r => `<strong>${escapeHtml(i10ClassLabel(r.classLGV))}</strong>`));
+   p2 += `Os próximos aportes podem priorizar ${priorities}, reduzindo os desvios gradualmente sem necessidade de grandes movimentações ou vendas.`;
  } else {
- p2 += 'Não há necessidade de mudanças relevantes neste momento; os próximos aportes podem apenas preservar o equilíbrio atual.';
+   p2 += 'Não há necessidade de mudanças relevantes neste momento; os próximos aportes podem apenas preservar o equilíbrio atual.';
  }
+
  return `<p>${p1}</p><p>${p2}</p>`;
 }
 
@@ -4120,7 +4158,7 @@ function renderI10Allocation(data, report) {
  </div>
  </div>
  <div class="section-title">Leitura da alocação</div>
- <div class="note-card i10-allocation-copy">${i10AllocationNarrative(rows)}</div>
+ <div class="note-card i10-allocation-copy">${i10AllocationNarrative(rows, report)}</div>
  </div>${renderFooter()}
  </section>`;
 }
@@ -4242,8 +4280,8 @@ function renderInvestidor10Report(data, report) {
  }
 
  const pages = [renderI10Cover(data, report)];
- // Investidor10: capa e comentário são partes fixas do relatório ao cliente.
- pages.push(...renderCommentPages(data, report));
+ // v31.20: comentário respeita a seleção do usuário.
+ if (isBlockEnabled('comment')) pages.push(...renderCommentPages(data, report));
  pages.push(renderI10ExecutiveSummary(data, report));
  pages.push(renderI10BenchmarkPage(data, report));
  pages.push(renderI10Allocation(data, report));
@@ -6263,6 +6301,11 @@ function splitCommentTextForPages(text, maxUnits = 3200) {
 }
 
 function renderCommentPages(data, report) {
+ // v31.20: o toggle "Comentário" é soberano para TODOS os tipos de relatório.
+ // Mesmo que exista comentário salvo no navegador/Firebase, não renderizar
+ // absolutamente nada quando o bloco estiver desativado.
+ if (!isBlockEnabled('comment')) return [];
+
  const commentPeriod = isInvestidor10Report(data, report) ? i10AnalysisContext(data, report).analysisPeriod : state.selectedPeriod;
  const text = getConsultantCommentText(data, commentPeriod) || getConsultantCommentText(data, state.selectedPeriod);
  if (!text) return [];
