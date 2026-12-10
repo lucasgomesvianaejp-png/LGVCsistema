@@ -3368,16 +3368,20 @@ function calcGoal(report) {
  const portfolioAccum = getOfficialAccumulatedReturn(data, report) ?? ((data.rentabilitySummary?.sinceStartPercent ?? 0) / 100);
  const ipcaItems = state.market.ipcaSeries[state.selectedPeriod] || [];
  const alignedInflation = accumulateMonthlyRatesAligned(ipcaItems, consultingStart, periodEnd);
+ const auditedInflationAccum = usesLgvAuditedContinuity(data, report)
+   ? finiteNumber(report?.summary?.ipcaAccumulated)
+   : null;
+ const inflationAccumUsed = auditedInflationAccum ?? alignedInflation.value;
  let actualRealAccum = null;
  let actualRealAnnual = null;
  let actualRealMonthly = null;
  let inflationAnnualized = null;
  let nominalAnnualized = null;
- if (Number.isFinite(portfolioAccum) && ipcaItems.length) {
- actualRealAccum = ((1 + portfolioAccum) / (1 + alignedInflation.value)) - 1;
+ if (Number.isFinite(portfolioAccum) && Number.isFinite(inflationAccumUsed)) {
+ actualRealAccum = ((1 + portfolioAccum) / (1 + inflationAccumUsed)) - 1;
  actualRealAnnual = annualizeAccumulatedRate(actualRealAccum, consultingStart, periodEnd);
  actualRealMonthly = (1 + actualRealAnnual) ** (1/12) - 1;
- inflationAnnualized = annualizeAccumulatedRate(alignedInflation.value, consultingStart, periodEnd);
+ inflationAnnualized = annualizeAccumulatedRate(inflationAccumUsed, consultingStart, periodEnd);
  nominalAnnualized = annualizeAccumulatedRate(portfolioAccum, consultingStart, periodEnd);
  }
 
@@ -5301,6 +5305,24 @@ function buildBenchmarkComparison(data, report) {
  ? accumulateMonthlyRatesAligned(ipcaItems, benchmarkStart, chartDates.at(-1))
  : { value: null, estimated: false };
 
+ // v31.22: em relatórios com continuidade LGV auditada, o benchmark
+ // client-facing do snapshot é a autoridade. A série do navegador
+ // permanece como fonte auxiliar, mas não pode sobrescrever silenciosamente
+ // o acumulado já validado para o cliente.
+ const auditedIpcaAccum = usesLgvAuditedContinuity(data, report)
+   ? finiteNumber(report?.summary?.ipcaAccumulated)
+   : null;
+ const auditedIpcaEstimated = auditedIpcaAccum !== null
+   ? String(report?.summary?.ipcaStatus || '').toLowerCase().includes('estimated')
+   : false;
+
+ if (auditedIpcaAccum !== null && ipcaPts.length) {
+   ipcaPts[ipcaPts.length - 1] = {
+     ...ipcaPts[ipcaPts.length - 1],
+     value: auditedIpcaAccum
+   };
+ }
+
  return {
  source: portfolioSeriesSource,
  rows: portfolioPts,
@@ -5310,8 +5332,8 @@ function buildBenchmarkComparison(data, report) {
  ipcaPts,
  portfolioAccumulated: portfolioPts.length ? portfolioPts.at(-1).value : null,
  cdiAccumulated,
- ipcaAccumulated: ipcaFinal.value,
- ipcaAccumulatedEstimated: ipcaFinal.estimated
+ ipcaAccumulated: auditedIpcaAccum ?? ipcaFinal.value,
+ ipcaAccumulatedEstimated: auditedIpcaAccum !== null ? auditedIpcaEstimated : ipcaFinal.estimated
  };
 }
 
@@ -5322,9 +5344,14 @@ function renderPage1(data, report, goal) {
  const cdiFromStart = benchmark.cdiAccumulated ?? state.market.cdiFromStart[state.selectedPeriod]?.value;
  const ipcaPeriodState = state.market.ipcaPeriod[state.selectedPeriod] || {};
  const ipcaFromStartState = state.market.ipca[state.selectedPeriod] || {};
- const ipcaPeriod = ipcaPeriodState.value;
+ const auditedIpcaMonth = usesLgvAuditedContinuity(data, report)
+   ? finiteNumber(s.ipcaReturn)
+   : null;
+ const ipcaPeriod = auditedIpcaMonth ?? ipcaPeriodState.value;
  const ipcaFromStart = benchmark.ipcaAccumulated ?? ipcaFromStartState.value;
- const ipcaPeriodEstimated = !!ipcaPeriodState.estimated;
+ const ipcaPeriodEstimated = auditedIpcaMonth !== null
+   ? String(s.ipcaStatus || '').toLowerCase().includes('estimated')
+   : !!ipcaPeriodState.estimated;
  const ipcaFromStartEstimated = !!(benchmark.ipcaAccumulatedEstimated || ipcaFromStartState.estimated);
  const positionResult = finiteNumber(s.financialResultPositionAdjusted, s.financialResultDailyPerformance);
  const positionReturn = s.initialWealthPositionDetail && positionResult !== null ? positionResult / s.initialWealthPositionDetail : null;
@@ -6370,9 +6397,14 @@ function renderPage4(data, report, goal) {
  const cdiAccum = benchmark.cdiAccumulated ?? state.market.cdiFromStart[state.selectedPeriod]?.value;
  const ipcaPeriodState = state.market.ipcaPeriod[state.selectedPeriod] || {};
  const ipcaAccumState = state.market.ipca[state.selectedPeriod] || {};
- const ipcaMonth = ipcaPeriodState.value;
+ const auditedIpcaMonth = usesLgvAuditedContinuity(data, report)
+   ? finiteNumber(s.ipcaReturn)
+   : null;
+ const ipcaMonth = auditedIpcaMonth ?? ipcaPeriodState.value;
  const ipcaAccum = benchmark.ipcaAccumulated ?? ipcaAccumState.value;
- const ipcaEstimated = !!(ipcaPeriodState.estimated || benchmark.ipcaAccumulatedEstimated || ipcaAccumState.estimated);
+ const ipcaEstimated = auditedIpcaMonth !== null
+   ? String(s.ipcaStatus || '').toLowerCase().includes('estimated')
+   : !!(ipcaPeriodState.estimated || benchmark.ipcaAccumulatedEstimated || ipcaAccumState.estimated);
  const positionResult = finiteNumber(s.financialResultPositionAdjusted, s.financialResultDailyPerformance);
  const positionReturn = s.initialWealthPositionDetail && positionResult !== null ? positionResult / s.initialWealthPositionDetail : null;
  const accumulatedGain = getAccumulatedPositionGain(data, report);
